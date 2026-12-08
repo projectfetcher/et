@@ -63,6 +63,7 @@ jobs:
         with:
           name: ethiojobs-output
           path: |
+            jobs.csv
             ethiojobs_ethiopia_jobs.xlsx
             ethiojobs_ethiopia_flagged.csv
           if-no-files-found: ignore
