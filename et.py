@@ -731,6 +731,8 @@ def mistral_generate(prompt: str, max_tokens: int = 400, temperature: float = 0.
     if not MISTRAL_API_KEY:
         log_.warning("MISTRAL_API_KEY not set — skipping paraphrase")
         return ""
+    if getattr(mistral_generate, "unavailable", False):
+        return ""
     try:
         response = requests.post(
             MISTRAL_URL,
@@ -746,6 +748,8 @@ def mistral_generate(prompt: str, max_tokens: int = 400, temperature: float = 0.
             },
             timeout=30,
         )
+        if response.status_code in (401, 402, 403, 429):
+            mistral_generate.unavailable = True
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
@@ -1173,6 +1177,9 @@ def post_job_to_wordpress(job: dict) -> tuple:
                               auth=(WP_USER, WP_PASSWORD), timeout=20, verify=False)
             r.raise_for_status()
             post = r.json()
+            if not post.get("id") or post.get("status") != "publish":
+                log_.error("WordPress did not confirm publication")
+                return None, None
             log_.info(f"Job posted: '{title}' -> WP ID {post.get('id')}")
             return post.get("id"), post.get("link")
         except Exception as e:
@@ -1832,6 +1839,9 @@ def _save_excel(jobs: list):
     ws.title = "Sheet1"
     ws.append(EXCEL_HEADERS)
     for job in jobs:
+        # Strip invalid XML controls only from the Excel copy.
+        job = {k: re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", v)
+               if isinstance(v, str) else v for k, v in job.items()}
         ws.append([
             job["jobTitle"], job["jobType"], job["jobQualifications"], job["jobExperience"],
             job["jobLocation"], job["jobField"], job["datePosted"], job["deadline"],
@@ -1888,7 +1898,11 @@ def main():
     errors = 0
     scraped = 0
 
+    batch_start = time.monotonic()
     for link in job_links:
+        if time.monotonic() - batch_start > 7200 or len(jobs_out) >= 50:
+            print("Saving this batch before runner timeout")
+            break
         if link in processed_urls:
             dup_count += 1
             log(C_DIM(f"  Already processed (tracker) — skipped: {link}"))
@@ -1904,6 +1918,9 @@ def main():
             continue
 
         try:
+            deadline = (raw_job or {}).get("deadline") or ""
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline) and deadline < datetime.utcnow().date().isoformat():
+                continue
             status, job = process_job(raw_job, processed_ids, processed_urls, seen_content)
         except Exception as e:
             errors += 1
