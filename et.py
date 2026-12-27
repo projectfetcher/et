@@ -796,6 +796,8 @@ def paraphrase_title(title: str) -> str:
         )
 
         raw    = mistral_generate(prompt, max_tokens=50, temperature=temp)
+        if getattr(mistral_generate, "unavailable", False):
+            return title
         result = clean_output(raw).split("\n")[0].strip().strip('"').strip("'")
 
         wc     = len(result.split()) if result else 0
@@ -837,7 +839,7 @@ def paraphrase_title(title: str) -> str:
         return clean
 
 def paraphrase_description(text: str) -> str:
-    if not ENABLE_PARAPHRASE:
+    if not ENABLE_PARAPHRASE or getattr(mistral_generate, "unavailable", False):
         return text
     clean = sanitize_text(text)
     if not clean:
@@ -882,6 +884,8 @@ def paraphrase_description(text: str) -> str:
             print(f" │ │ Attempt {attempt+1}/3 (temp={temp}):")
 
             raw    = mistral_generate(prompt, max_tokens=500, temperature=temp)
+            if getattr(mistral_generate, "unavailable", False):
+                return text
             result = clean_output(raw).strip()
 
             rw  = len(result.split()) if result else 0
@@ -1722,13 +1726,13 @@ def process_job(raw_job: dict, processed_ids: set, processed_urls: set, seen_con
     paraphrased_title = title
     paraphrased_desc  = description
 
-    if ENABLE_PARAPHRASE and MISTRAL_API_KEY:
+    if ENABLE_PARAPHRASE and MISTRAL_API_KEY and not getattr(mistral_generate, "unavailable", False):
         print(C_BLUE(f"\n  Paraphrasing '{title}' ..."))
         paraphrased_title = paraphrase_title(title)
         paraphrased_desc  = paraphrase_description(description)
         mark_paraphrased(job_id)
     else:
-        print(C_DIM("  Paraphrasing skipped (ENABLE_PARAPHRASE=False or MISTRAL_API_KEY not set)"))
+        print(C_DIM("  Paraphrasing unavailable or disabled. Keeping the original text."))
 
     application  = apply_email or apply_url
     apply_method = ("description_email" if apply_email
@@ -1857,6 +1861,9 @@ def _save_excel(jobs: list):
 # =============================================================================
 
 def main():
+    # Actions allows 60 minutes including checkout, setup and cache upload.
+    # Start before listing discovery and leave room for the last publication.
+    stop_at = time.monotonic() + 40 * 60
     start_time = datetime.now()
 
     print()
@@ -1898,9 +1905,8 @@ def main():
     errors = 0
     scraped = 0
 
-    batch_start = time.monotonic()
     for link in job_links:
-        if time.monotonic() - batch_start > 7200 or len(jobs_out) >= 50:
+        if time.monotonic() >= stop_at or len(jobs_out) >= 50:
             print("Saving this batch before runner timeout")
             break
         if link in processed_urls:
